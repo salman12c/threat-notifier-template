@@ -212,7 +212,7 @@ A comma-separated list of organisation names or domains, for example `Acme Holdi
 
 **What gets through, and what doesn't.** A vulnerability alerts when it's in CISA's KEV catalogue (exploitation confirmed) or its EPSS reaches 10% (`cve.require_epss: true`); a critical on a watchlist vendor raises the priority but doesn't alert by itself. A news item or researcher's post alerts only at high or above (`news.min_priority: high`): an exploitation or zero-day headline, or a watchlist vendor named with a breach or attack word. General news, research write-ups, weekly recaps and hacktivism stories are dropped. On real feeds over two days in November 2026, that turned 25 matching news items into 4 alerts.
 
-**Each story once.** Three more settings stop repeats: roundup headlines ("Weekly Recap", "… + 17 More Stories") are dropped (`news.ignore_titles`); for 48 hours after a KEV alert, news that reports the same exploitation is skipped (`news.skip_kev_followups_hours`); and Alexa reads out each vendor once a day, so a zero-day, its follow-up and another outlet's version are announced once, while the phone still gets every urgent alert (`alexa.news_vendor_repeat_hours`).
+**Each story once.** When CISA adds several KEV entries for one vendor at once (ten Mitel flaws in one afternoon, say), they arrive as one alert listing each CVE (`kev.group_same_vendor`). Three more settings stop repeats: roundup headlines ("Weekly Recap", "… + 17 More Stories") are dropped (`news.ignore_titles`); for 48 hours after a KEV alert, news that reports the same exploitation is skipped (`news.skip_kev_followups_hours`); and Alexa reads out each vendor once a day, so a zero-day, its follow-up and another outlet's version are announced once, while the phone still gets every urgent alert (`alexa.news_vendor_repeat_hours`).
 
 ---
 
@@ -416,6 +416,7 @@ Edit `config.yaml`, commit, and the next run uses it. Defaults are what ships in
 | `kev.enabled` | `true` | Alert on new CISA KEV entries |
 | `kev.urgent_epss` | `0.50` | EPSS that makes a new KEV entry urgent (`1.01` turns this off) |
 | `kev.urgent_if_critical` | `true` | A critical KEV entry (CVSS 9+, network, no login) is urgent whatever its EPSS; its score is looked up in NVD if needed |
+| `kev.group_same_vendor` | `true` | Entries CISA adds for one vendor at once arrive as one alert (highest priority, one line per CVE); `false`: one alert each |
 
 ### New CVEs (`cve`)
 

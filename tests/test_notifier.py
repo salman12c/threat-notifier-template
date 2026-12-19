@@ -1411,6 +1411,65 @@ class RepeatTests(unittest.TestCase):
         self.assertIn("DROPPED: the headline matches news.ignore_titles (weekly recap)", "\n".join(lines))
 
 
+class KevGroupingTests(unittest.TestCase):
+    """kev.group_same_vendor: one alert per vendor for entries CISA adds together."""
+
+    KEV_V3 = {"vulnerabilities": KEV_V1["vulnerabilities"] + [
+        kev_entry("CVE-2026-46001", "Mitel", "MiCollab"),
+        kev_entry("CVE-2026-46002", "Mitel", "MiCollab", ransomware="Known"),
+        kev_entry("CVE-2026-46003", "Mitel", "MiVoice"),
+        kev_entry("CVE-2026-40001", "Fortinet", "FortiOS"),
+    ]}
+
+    def run_batch(self, group=True, env=None):
+        cfg = test_config()
+        cfg["kev"]["group_same_vendor"] = group
+        state, http = seeded_state(), FakeHttp(kev=self.KEV_V3)
+        alerts, _, _ = run_once(state, http, cfg=cfg, env=env, now=NOW + timedelta(minutes=30))
+        return state, http, [a for a in alerts if a.source == "kev"]
+
+    def test_one_alert_per_vendor_at_the_highest_priority(self):
+        state, _, alerts = self.run_batch()
+        got = {a.key: a for a in alerts}
+        self.assertEqual(set(got), {"kev:CVE-2026-46002,CVE-2026-46001,CVE-2026-46003", "kev:CVE-2026-40001"})
+        mitel = got["kev:CVE-2026-46002,CVE-2026-46001,CVE-2026-46003"]
+        self.assertEqual(mitel.priority, "urgent")  # one of them has known ransomware use
+        self.assertEqual(mitel.title, "KEV: 3 Mitel entries (MiCollab, MiVoice)")
+        lines = mitel.body.split("\n")
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("CVE-2026-46002 MiCollab [urgent]: Added 2026-11-02"))
+        self.assertIn("known ransomware use", lines[0])
+        self.assertTrue(lines[1].startswith("CVE-2026-46001 MiCollab [high]"))
+        self.assertEqual(mitel.speech, "Security alert. CISA has added 3 Mitel vulnerabilities to its known exploited "
+                                       "list. Ransomware groups are using at least one of them.")
+        self.assertIn("search_api_fulltext=Mitel", mitel.url)
+        self.assertEqual(got["kev:CVE-2026-40001"].title, "KEV: CVE-2026-40001 Fortinet FortiOS")  # a single entry
+        for cve in ("CVE-2026-46001", "CVE-2026-46002", "CVE-2026-46003", "CVE-2026-40001"):
+            self.assertIn(f"cve:{cve}", state["alerted"])  # each CVE is marked as sent
+        self.assertEqual(state["stats"]["kev_alerts"], 2)
+
+    def test_nothing_repeats_and_it_can_be_turned_off(self):
+        state, http, _ = self.run_batch()
+        alerts, _, _ = run_once(state, http, now=NOW + timedelta(hours=1))
+        self.assertEqual([a for a in alerts if a.source == "kev"], [])
+        _, _, alerts = self.run_batch(group=False)
+        self.assertEqual(len(alerts), 4)
+
+    def test_a_grouped_alert_is_retried_whole_and_spoken_once(self):
+        env = {"NTFY_TOPIC": "t", "VOICEMONKEY_TOKEN": "vm", "VOICEMONKEY_DEVICE": "echo"}
+        _, http, _ = self.run_batch(env=env)
+        ntfy = [p["title"] for u, p in http.posts if u == "https://ntfy.sh" and p["title"].startswith("KEV")]
+        self.assertEqual(sorted(ntfy), ["KEV: 3 Mitel entries (MiCollab, MiVoice)", "KEV: CVE-2026-40001 Fortinet FortiOS"])
+        alexa = [p["speech"] for u, p in http.posts if u == notifier.VOICEMONKEY_URL]
+        self.assertEqual(len(alexa), 1)
+        self.assertIn("The first one: CISA has added 3 Mitel vulnerabilities", alexa[0])  # one item, not three
+        state = {"outbox": [notifier.asdict(notifier.Alert(key="kev:CVE-2026-46001,CVE-2026-46002", title="KEV: 2 Mitel",
+                                                           body="", url="", priority="urgent", source="kev",
+                                                           vendors=["mitel"]))]}
+        restored = notifier.restore_outbox(state)
+        self.assertEqual([(a.key, a.vendors) for a in restored], [("kev:CVE-2026-46001,CVE-2026-46002", ["mitel"])])
+
+
 class HelperTests(unittest.TestCase):
     def test_quiet_schedule_for_weekdays_and_weekends(self):
         london = notifier.ZoneInfo("Europe/London")

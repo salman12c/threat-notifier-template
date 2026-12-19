@@ -816,6 +816,45 @@ def kev_alert(entry: dict, epss: dict, candidates: dict, lists: Watchlists, urge
     )
 
 
+def group_kev_alerts(batch: list[tuple[dict, Alert]]) -> list[Alert]:
+    """kev.group_same_vendor: entries CISA added for one vendor in the same run become one alert,
+    at the highest priority among them, with one line per CVE. A vendor's single entry is unchanged."""
+    by_vendor: dict[str, list[tuple[dict, Alert]]] = {}
+    for entry, alert in batch:
+        vendor = (entry.get("vendorProject") or "").strip().lower() or alert.key
+        by_vendor.setdefault(vendor, []).append((entry, alert))
+    grouped = []
+    for members in by_vendor.values():
+        if len(members) == 1:
+            grouped.append(members[0][1])
+            continue
+        members.sort(key=lambda m: PRIORITY_RANK[m[1].priority], reverse=True)  # stable: CISA's order otherwise
+        vendor = (members[0][0].get("vendorProject") or "").strip()
+        products = list(dict.fromkeys((e.get("product") or "").strip() for e, _ in members if e.get("product")))
+        ransomware = any((e.get("knownRansomwareCampaignUse") or "").strip().lower() == "known" for e, _ in members)
+        lines = []
+        for entry, alert in members:
+            parts = alert.body.split("\n")
+            facts = parts[1] if len(parts) > 1 else ""
+            lines.append(clean_text(f"{entry['cveID']} {(entry.get('product') or '').strip()} "
+                                    f"[{alert.priority}]: {facts}", 260))
+        speech = f"Security alert. CISA has added {len(members)} {vendor} vulnerabilities to its known exploited list."
+        if ransomware:
+            speech += " Ransomware groups are using at least one of them."
+        grouped.append(Alert(
+            key="kev:" + ",".join(e["cveID"] for e, _ in members),
+            title=clean_text(f"KEV: {len(members)} {vendor} entries ({', '.join(products)})", 160),
+            body="\n".join(lines),
+            url="https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext="
+                + requests.utils.quote(vendor),
+            priority=members[0][1].priority,
+            speech=speech,
+            source="kev",
+            vendors=sorted({v for _, alert in members for v in alert.vendors}),
+        ))
+    return grouped
+
+
 def cve_alert(cve_id: str, cand: dict, score: tuple[float, float] | None, hits: list[str],
               reasons: list[str], priority: str) -> Alert:
     bits = [f"CVSS {cand['cvss']:.1f}"]
@@ -885,8 +924,9 @@ def finalise_state(state: dict, alerts: list[Alert], failed: list[Alert], now: d
         if alert.key in failed_keys:
             continue
         alerted[alert.key] = iso(now)
-        if alert.source == "kev":
-            alerted["cve:" + alert.key.split(":", 1)[1]] = iso(now)
+        if alert.source == "kev":  # a grouped KEV alert's key lists every CVE in it
+            for cve_id in CVE_ID.findall(alert.key):
+                alerted["cve:" + cve_id.upper()] = iso(now)
         if alert.source in ("kev", "cve", "news", "ransomware") and alert.attempts == 0:
             bump(stats, f"alerts_{alert.priority}")
             bump(stats, f"{alert.source}_alerts")
@@ -1023,6 +1063,7 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
     #    isn't a recent candidate has its score looked up in NVD.
     if not seeding:
         if_critical = (cfg.get("kev") or {}).get("urgent_if_critical", True) is not False
+        kev_batch: list[tuple[dict, Alert]] = []
         for i, entry in enumerate(kev_new):
             cve_id = entry["cveID"]
             cand = candidates.get(cve_id)
@@ -1042,7 +1083,11 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
                               cvss=scored[0] if scored else None, critical=critical)
             alert.vendors = story_fingerprint(f"{entry.get('vendorProject', '')} {entry.get('product', '')}",
                                               lists)["vendors"]
-            alerts.append(alert)
+            kev_batch.append((entry, alert))
+        if (cfg.get("kev") or {}).get("group_same_vendor", True) is not False:
+            alerts.extend(group_kev_alerts(kev_batch))
+        else:
+            alerts.extend(alert for _, alert in kev_batch)
     state["kev_seen"] = sorted(kev_seen | kev_ids)
 
     # Remember recent KEV alerts, so news that only reports the same KEV addition is skipped.

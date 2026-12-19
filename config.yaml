@@ -10,6 +10,8 @@ kev:
   enabled: true
   urgent_epss: 0.50             # EPSS that makes any new KEV entry urgent; 1.01 turns this off
   urgent_if_critical: true      # a critical KEV entry is urgent whatever its EPSS
+  group_same_vendor: true       # entries CISA adds for one vendor in the same run arrive as one
+                                # alert (highest priority, one line per CVE); false: one per entry
 
 # New CVEs from NVD, published in the last 30 days with CVSS of at least min_cvss.
 # A CVE alerts when EPSS reaches epss_threshold. With require_epss: false, a critical (CVSS of
