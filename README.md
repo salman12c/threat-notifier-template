@@ -23,19 +23,20 @@
 5. [How alerts are ranked](#how-alerts-are-ranked)
 6. [Phone or Alexa: choosing where alerts go](#phone-or-alexa-choosing-where-alerts-go)
 7. [Quiet hours](#quiet-hours)
-8. [Ransomware in your country](#ransomware-in-your-country)
-9. [Vendor watchlists](#vendor-watchlists)
-10. [News feeds](#news-feeds)
-11. [Recommended researchers (Mastodon and Bluesky)](#recommended-researchers-mastodon-and-bluesky)
-12. [Monthly feed check](#monthly-feed-check)
-13. [Every setting in config.yaml](#every-setting-in-configyaml)
-14. [Testing: test runs, dry runs and drills](#testing-test-runs-dry-runs-and-drills)
-15. [Costs and limits](#costs-and-limits)
-16. [Reliable runs (recommended)](#reliable-runs-recommended)
-17. [Privacy and security](#privacy-and-security)
-18. [Troubleshooting](#troubleshooting)
-19. [Data sources and credits](#data-sources-and-credits)
-20. [License](#license)
+8. [Upcoming criticals (early warning)](#upcoming-criticals-early-warning)
+9. [Ransomware in your country](#ransomware-in-your-country)
+10. [Vendor watchlists](#vendor-watchlists)
+11. [News feeds](#news-feeds)
+12. [Recommended researchers (Mastodon and Bluesky)](#recommended-researchers-mastodon-and-bluesky)
+13. [Monthly feed check](#monthly-feed-check)
+14. [Every setting in config.yaml](#every-setting-in-configyaml)
+15. [Testing: test runs, dry runs and drills](#testing-test-runs-dry-runs-and-drills)
+16. [Costs and limits](#costs-and-limits)
+17. [Reliable runs (recommended)](#reliable-runs-recommended)
+18. [Privacy and security](#privacy-and-security)
+19. [Troubleshooting](#troubleshooting)
+20. [Data sources and credits](#data-sources-and-credits)
+21. [License](#license)
 
 ---
 
@@ -263,6 +264,26 @@ delivery:
 
 ---
 
+## Upcoming criticals (early warning)
+
+Some of the worst flaws are known before they have a CVE, a KEV entry or an EPSS score. PHP pre-announced its December 2026 critical release a day early, and the NCSC published "Critical security issue affecting PHP" before the October fixes existed. The notifier sends these as **UPCOMING CRITICAL (unconfirmed)**: an urgent phone alert, and Alexa reads it out first ("Heads up. An upcoming critical vulnerability, not confirmed yet…").
+
+Only two kinds of headline count, because each was checked against every post the feeds still hold (back to 2021) on 19 December 2026 and matched exactly once, with no false alarms:
+
+- **A watchlist vendor pre-announcing a critical security release:** a core or extended vendor, a pre-announcement phrase ("get ready for a critical", "security release coming", "pre-announced", "advance notification"…) and "critical" or "high severity" in the headline.
+- **A critical alert from an official feed:** a headline from a feed in `official_feeds` (the NCSC) saying "critical security issue" or "critical vulnerability".
+
+Each vendor gets one early alert in `repeat_hours` (72). The normal KEV, CVE and news alerts still follow when the flaw is published or exploited.
+
+What it can't do: catch a flaw nobody has announced. NemesIIS reached the feeds on 8 December as DoublePulsar's write-up and The Register's "zero-day under attack" stories; those are already urgent news alerts when they name a core vendor, and named-vulnerability headlines (xShell, xBleed…) matched dozens of old and harmless posts, so they aren't used.
+
+```yaml
+early_warning:
+  enabled: true
+  official_feeds: [NCSC]
+  repeat_hours: 72
+```
+
 ## Ransomware in your country
 
 Data comes from [ransomware.live](https://www.ransomware.live), which tracks the leak sites where ransomware groups post their victims. You need the free [API key](#ransomwarelive-leak-sites-ransomware_live_api_key).
@@ -470,6 +491,15 @@ Edit `config.yaml`, commit, and the next run uses it. Defaults are what ships in
 | `hot_vendor_priority` | `high` | Priority of a post with a hot keyword and a core vendor (`urgent` = Alexa too) |
 | `keywords` | uses `news.keywords` | Filter words for every account |
 | `accounts[]` | 16 accounts | Each has `name`, `mastodon` or `bluesky`, optional `keywords` and `enabled` |
+
+### Upcoming criticals (`early_warning`)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `early_warning.enabled` | `true` | Urgent "UPCOMING CRITICAL (unconfirmed)" alerts, read out on Alexa first |
+| `early_warning.official_feeds` | `[NCSC]` | Feed names whose "critical security issue" or "critical vulnerability" headlines count |
+| `early_warning.repeat_hours` | `72` | One early alert per vendor in this window |
+| `early_warning.preannounce_words`, `severity_words`, `official_words` | built in | Override the phrase lists |
 
 ### Ransomware (`watch_orgs`, `ransomware_live`)
 

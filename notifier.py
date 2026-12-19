@@ -535,6 +535,63 @@ def kev_followup(title: str, kev_recent: list[dict], followup_words: TermMatcher
     return None
 
 
+EARLY_PREANNOUNCE = ["pre-announce", "pre-announced", "pre-announcement", "advance notification", "advance notice",
+                     "security release coming", "upcoming security release", "get ready for a critical",
+                     "prepare for immediate", "ahead of a critical", "critical security release",
+                     "security update coming", "patch coming"]
+EARLY_OFFICIAL_WORDS = ["critical security issue", "critical vulnerability", "critical vulnerabilities"]
+
+
+@dataclass
+class EarlyRules:
+    """early_warning: what makes a headline an upcoming critical that isn't confirmed yet."""
+    preannounce: TermMatcher
+    severity: TermMatcher
+    official_feeds: set[str]
+    official_words: TermMatcher
+
+    @classmethod
+    def from_config(cls, early: dict) -> "EarlyRules":
+        return cls(
+            preannounce=TermMatcher(early.get("preannounce_words") or EARLY_PREANNOUNCE, plurals=True),
+            severity=TermMatcher(early.get("severity_words") or ["critical", "high severity"]),
+            official_feeds={str(n).strip().lower() for n in early.get("official_feeds") or []},
+            official_words=TermMatcher(early.get("official_words") or EARLY_OFFICIAL_WORDS, plurals=True),
+        )
+
+
+def early_reason(title: str, feed_name: str, lists: Watchlists, rules: EarlyRules) -> str | None:
+    """Why a headline is an upcoming critical (unconfirmed), or None. Two rules, each matched once
+    in every feed's history back to 2021 with no false positives (checked 19 December 2026):
+    a watchlist vendor pre-announcing a critical security release, and a critical alert from an
+    official feed (the NCSC)."""
+    vendors = lists.core.find(title) or lists.extended.find(title)
+    if vendors and rules.preannounce.find(title) and rules.severity.find(title):
+        return f"{', '.join(vendors)} has announced a critical security release ahead of time"
+    if feed_name.strip().lower() in rules.official_feeds and rules.official_words.find(title):
+        return f"{feed_name} has issued a critical security alert"
+    return None
+
+
+def early_alert(name: str, ident: str, item: dict, reason: str, lists: Watchlists) -> Alert:
+    title = item["title"] or post_title(item)
+    return Alert(
+        key=f"early:{name}:{ident}",
+        title=f"UPCOMING CRITICAL (unconfirmed): {name}: {title}",
+        body="\n".join(filter(None, [
+            item.get("summary") or "",
+            f"Why: {reason}.",
+            "Not confirmed yet: no CISA KEV entry or EPSS score backs it. Get ready to patch, and watch "
+            "for the CVE and a KEV entry.",
+        ])),
+        url=item.get("link") or "",
+        priority="urgent",
+        speech=f"Heads up. An upcoming critical vulnerability, not confirmed yet. {name}: {title}. Check your phone.",
+        source="early",
+        vendors=story_fingerprint(title, lists)["vendors"],
+    )
+
+
 def ignored_title(title: str, ignore: TermMatcher) -> list[str]:
     """news.ignore_titles phrases in a headline (roundups and recaps), as whole words."""
     return ignore.find(title)
@@ -927,7 +984,7 @@ def finalise_state(state: dict, alerts: list[Alert], failed: list[Alert], now: d
         if alert.source == "kev":  # a grouped KEV alert's key lists every CVE in it
             for cve_id in CVE_ID.findall(alert.key):
                 alerted["cve:" + cve_id.upper()] = iso(now)
-        if alert.source in ("kev", "cve", "news", "ransomware") and alert.attempts == 0:
+        if alert.source in ("kev", "cve", "news", "ransomware", "early") and alert.attempts == 0:
             bump(stats, f"alerts_{alert.priority}")
             bump(stats, f"{alert.source}_alerts")
     outbox = []
@@ -1150,6 +1207,12 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
     extended_breach = news.get("vendor_breach_extended", True) is not False
     ignore_titles = TermMatcher(news.get("ignore_titles") or [])
     followup_words = TermMatcher(news.get("kev_followup_words") or ["cisa", "kev", "known exploited"])
+    early_cfg = cfg.get("early_warning") or {}
+    early_on = early_cfg.get("enabled", True) is not False
+    early_rules = EarlyRules.from_config(early_cfg)
+    early_window = timedelta(hours=float(early_cfg.get("repeat_hours", 72)))
+    early_seen = {k: at for k, at in (state.get("early_seen") or {}).items()
+                  if (parse_iso(at) or now) >= now - early_window}
     for feed in list(news.get("feeds") or []) + social_feeds(cfg, errors):
         url = feed.get("url")
         if not url or feed.get("enabled") is False:
@@ -1178,8 +1241,19 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
             if feed_baseline or (item["published"] and item["published"] < now - max_age):
                 continue
             headline = item["title"] or post_title(item)
-            if ignored_title(headline, ignore_titles) or kev_followup(headline, kev_recent, followup_words, hot):
-                continue  # a roundup (news.ignore_titles), or a repeat of a recent KEV alert
+            if ignored_title(headline, ignore_titles):
+                continue  # a roundup (news.ignore_titles)
+            reason = early_reason(headline, name, lists, early_rules) if early_on else None
+            if reason:
+                # An upcoming critical: one alert per vendor (or story) in early_warning.repeat_hours.
+                vendors = story_fingerprint(headline, lists)["vendors"]
+                seen_key = ",".join(vendors) or f"{name}:{ident}"
+                if seen_key not in early_seen:
+                    early_seen[seen_key] = iso(now)
+                    alerts.append(early_alert(name, ident, item, reason, lists))
+                continue
+            if kev_followup(headline, kev_recent, followup_words, hot):
+                continue  # a repeat of a recent KEV alert
             if feed.get("social"):
                 # Keyword filter only. Above normal only with a hot keyword plus a core vendor.
                 text = f"{item['title']} {item['summary']}"
@@ -1200,6 +1274,10 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
                 continue  # below news.min_priority
             news_candidates.append({"name": name, "ident": ident, "item": item, "priority": priority})
         record["seen"] = seen[-FEED_SEEN_LIMIT:]
+    if early_seen:
+        state["early_seen"] = early_seen
+    else:
+        state.pop("early_seen", None)
     alerts.extend(group_news(news_candidates, news, state, lists, now))
 
     # 7. Ransomware leak-site victims that match your watched organisations
@@ -1416,7 +1494,9 @@ def announce_on_alexa(spoken: list[Alert], cfg: dict, state: dict, http: Http, e
             state.pop("alexa_queue", None)
         return
 
-    items = sorted(queue + new, key=lambda q: PRIORITY_RANK.get(q["priority"], 0), reverse=True)
+    # Upcoming criticals (early_warning) are read out first, then by priority.
+    items = sorted(queue + new, key=lambda q: (str(q.get("key", "")).startswith("early:"),
+                                               PRIORITY_RANK.get(q["priority"], 0)), reverse=True)
     # A news story about a vendor Alexa announced (in news, KEV or CVE) in the last
     # news_vendor_repeat_hours goes to the phone only: follow-ups and other outlets' takes on one
     # story are spoken once. KEV and CVE alerts are always spoken, but they start the clock.
@@ -1438,7 +1518,7 @@ def announce_on_alexa(spoken: list[Alert], cfg: dict, state: dict, http: Http, e
     reserve = int(alexa_cfg.get("reserve_for_vulnerabilities", 30))
     if state["alexa"]["count"] >= cap - reserve:
         # The last announcements of the month are kept for exploited vulnerabilities (KEV, CVEs).
-        vulns = [q for q in items if str(q.get("key", "")).split(":", 1)[0] in ("kev", "cve")]
+        vulns = [q for q in items if str(q.get("key", "")).split(":", 1)[0] in ("kev", "cve", "early")]
         if len(vulns) < len(items):
             log(f"Alexa: {len(items) - len(vulns)} announcement(s) left to the phone, keeping the last "
                 f"{reserve} of {cap} this month for exploited vulnerabilities")
@@ -1531,7 +1611,7 @@ def save_state(path: Path, state: dict) -> None:
 def summary_lines(state: dict, alerts: list[Alert]) -> list[str]:
     run = state.get("last_run") or {}
     stats = state.get("stats") or {}
-    counts = {p: sum(1 for a in alerts if a.priority == p and a.source in ("kev", "cve", "news", "ransomware"))
+    counts = {p: sum(1 for a in alerts if a.priority == p and a.source in ("kev", "cve", "news", "ransomware", "early"))
               for p in ("urgent", "high", "normal")}
     total = sum(stats.get(f"alerts_{p}", 0) for p in ("urgent", "high", "normal"))
     return [

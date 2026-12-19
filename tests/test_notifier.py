@@ -1411,6 +1411,58 @@ class RepeatTests(unittest.TestCase):
         self.assertIn("DROPPED: the headline matches news.ignore_titles (weekly recap)", "\n".join(lines))
 
 
+class EarlyWarningTests(unittest.TestCase):
+    """early_warning: upcoming criticals before a CVE, KEV entry or EPSS score exists."""
+
+    PREANNOUNCE = "To Me, My PHP Admins! Get Ready for a Critical Security Release Coming December 17"
+
+    def test_real_headlines(self):
+        lists = notifier.build_watchlists(CONFIG, {}, None)
+        rules = notifier.EarlyRules.from_config(CONFIG["early_warning"])
+        reason = lambda title, feed="The Hacker News": notifier.early_reason(title, feed, lists, rules)  # noqa: E731
+        self.assertIn("ahead of time", reason(self.PREANNOUNCE))
+        self.assertIn("NCSC has issued", reason("Critical security issue affecting PHP", "NCSC"))
+        for title, feed in (("PHP Patches 5 Critical Flaws, Including Decades-Old Command Execution Bugs",
+                             "The Hacker News"),  # released, not upcoming
+                            ("Critical RCE vulnerability in Microsoft IIS ASP.NET (CVE-2026-142748)", "Securelist"),
+                            ("Critical VMware Flaws Could Enable VM Escape", "The Hacker News"),
+                            ("Critical security issue affecting PHP", "BleepingComputer"),  # not an official feed
+                            ("NCSC annual review 2026", "NCSC")):
+            self.assertIsNone(reason(title, feed), title)
+
+    def run_news(self, headlines, enabled=True, state=None, minutes=30):
+        cfg = test_config()
+        cfg["news"]["min_priority"] = "high"
+        cfg["early_warning"] = dict(CONFIG["early_warning"], enabled=enabled)
+        cfg["watchlist"]["extended"] = list(cfg["watchlist"].get("extended") or []) + ["php"]
+        state = state if state is not None else seeded_state()
+        http = FakeHttp(news=story_rss([(t, "", rfc822(0)) for t in headlines]))
+        env = {"NTFY_TOPIC": "t", "VOICEMONKEY_TOKEN": "vm", "VOICEMONKEY_DEVICE": "echo"}
+        alerts, errors, _ = run_once(state, http, cfg=cfg, env=env, now=NOW + timedelta(minutes=minutes))
+        self.assertEqual(errors, [])
+        return state, http, alerts
+
+    def test_an_upcoming_critical_rings_and_is_read_out_first(self):
+        state, http, alerts = self.run_news([self.PREANNOUNCE, "Fortinet zero-day exploited in attacks"])
+        early = [a for a in alerts if a.source == "early"]
+        self.assertEqual(len(early), 1)
+        self.assertEqual(early[0].priority, "urgent")
+        self.assertTrue(early[0].title.startswith("UPCOMING CRITICAL (unconfirmed): News: To Me, My PHP Admins"))
+        self.assertIn("Not confirmed yet", early[0].body)
+        alexa = [p["speech"] for u, p in http.posts if u == notifier.VOICEMONKEY_URL]
+        self.assertEqual(len(alexa), 1)
+        self.assertIn("The first one: Heads up. An upcoming critical vulnerability, not confirmed yet.", alexa[0])
+        self.assertEqual(state["stats"]["early_alerts"], 1)
+
+    def test_one_per_vendor_and_it_can_be_turned_off(self):
+        state, _, _ = self.run_news([self.PREANNOUNCE])
+        _, _, alerts = self.run_news([self.PREANNOUNCE, "PHP pre-announces a critical security release for Thursday"],
+                                     state=state, minutes=90)
+        self.assertEqual([a for a in alerts if a.source == "early"], [])
+        _, _, alerts = self.run_news([self.PREANNOUNCE], enabled=False)
+        self.assertEqual([a for a in alerts if a.source in ("early", "news")], [])  # below news.min_priority
+
+
 class KevGroupingTests(unittest.TestCase):
     """kev.group_same_vendor: one alert per vendor for entries CISA adds together."""
 
