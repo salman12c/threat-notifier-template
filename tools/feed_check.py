@@ -92,8 +92,9 @@ def advertised_feeds(http: notifier.Http, page_url: str) -> list[str]:
 def news_fix(http: notifier.Http, feed: dict, now: datetime, silent_days: float) -> str | None:
     url = feed["url"]
     host = urlparse(url).netloc.lower()
-    if "reddit.com" in host and re.search(r"HTTP (403|429)", feed.get("error", "")):
-        return "Reddit blocks GitHub's servers. Remove this feed or add enabled: false."
+    if "reddit.com" in host and re.search(r"HTTP (403|404|429)", feed.get("error", "")):
+        return ("Reddit blocks GitHub's servers and no longer serves subreddit feeds without a login. "
+                "Remove this feed or add enabled: false.")
     site = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
     candidates: list[str] = []
     for found in advertised_feeds(http, url) + advertised_feeds(http, site + "/"):

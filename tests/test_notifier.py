@@ -1020,8 +1020,9 @@ class FeedCheckTests(unittest.TestCase):
 
     def test_reddit_blocking_has_its_own_advice(self):
         cfg = self.cfg([{"name": "r/x", "url": "https://www.reddit.com/r/x/new/.rss"}])
-        _, _, out = self.run_check(cfg, {"https://www.reddit.com/r/x/new/.rss": RuntimeError("HTTP 429")})
-        self.assertIn("Reddit blocks GitHub's servers", out)
+        for error in ("HTTP 429", "HTTP 404"):  # Reddit answers 404 for subreddit feeds since late 2026
+            _, _, out = self.run_check(cfg, {"https://www.reddit.com/r/x/new/.rss": RuntimeError(error)})
+            self.assertIn("Reddit blocks GitHub's servers", out)
 
     def test_mastodon_moves_and_deletions(self):
         moved = {"name": "Moved", "mastodon": "https://old.example/@ana"}

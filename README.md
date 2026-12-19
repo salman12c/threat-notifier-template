@@ -310,7 +310,7 @@ Names match as whole words, case doesn't matter. Edit the lists in `config.yaml`
 
 ## News feeds
 
-Default feeds: NCSC, BleepingComputer, The Hacker News, The Record, SANS ISC, Huntress, DoublePulsar, watchTowr Labs, Krebs on Security, r/sysadmin, Have I Been Pwned (latest breaches), DataBreaches.net and Securelist (Kaspersky's research team).
+Default feeds: NCSC, BleepingComputer, The Hacker News, The Record, SANS ISC, Huntress, DoublePulsar, watchTowr Labs, Krebs on Security, The Register (security), Have I Been Pwned (latest breaches), DataBreaches.net and Securelist (Kaspersky's research team).
 
 ```yaml
 news:
@@ -321,10 +321,10 @@ news:
     - name: Huntress
       url: https://www.huntress.com/blog/rss.xml
       filter: all             # every new post
-    - name: r/sysadmin
-      url: https://www.reddit.com/r/sysadmin/new/.rss
+    - name: The Register
+      url: https://www.theregister.com/security/headlines.atom
       filter: keywords
-      keywords: [breach, zero-day, outage]   # this feed's own filter words
+      keywords: [breach, zero-day, outage]   # optional: this feed's own filter words
     - name: Some feed
       url: https://example.com/feed
       enabled: false          # muted, but kept
@@ -337,7 +337,7 @@ news:
 - **News about a fresh KEV entry is skipped:** for `news.skip_kev_followups_hours` (48) after a KEV alert, a headline naming the same CVE, or CISA's vendor name for that entry together with "CISA", "KEV", "known exploited" (`news.kev_followup_words`) or any hot word, doesn't alert. A headline naming a different CVE, or a breach headline about that vendor, still does.
 - **Plurals count:** with `news.match_plurals: true` (the default), `backdoor` also matches "backdoors" and `breach` matches "breaches", in every news and social word list. Vendor names are always matched exactly.
 - **One alert per story:** headlines that share a CVE ID, or the same vendor plus at least 3 significant words, are grouped into one alert that ends "Also covered by: …". Stories are remembered for 24 hours so a late outlet doesn't alert again.
-- **Reddit** sometimes blocks GitHub's servers. If r/sysadmin keeps failing, remove it.
+- **Reddit** no longer serves subreddit feeds without a login (r/sysadmin was replaced by The Register in December 2026), so subreddits can't be added as feeds.
 
 ---
 
@@ -599,7 +599,7 @@ Runs never overlap: a second one waits for the first, so a timer run and a sched
 
 **Alexa didn't speak.** Only urgent alerts are spoken. Check the run log for "Alexa": it says whether the announcement was sent, held for quiet hours, or skipped (monthly cap reached, or no Voice Monkey secrets). Check `VOICEMONKEY_DEVICE` is the Speaker's device ID from the Voice Monkey console.
 
-**The run summary lists a source error.** One error now and then is normal. A feed that keeps failing has probably moved: the monthly feed check suggests a fix. Reddit sometimes blocks GitHub; remove that feed if it keeps failing.
+**The run summary lists a source error.** One error now and then is normal. A feed that keeps failing has probably moved: the monthly feed check suggests a fix. Reddit's subreddit feeds no longer work without a login; remove any you added.
 
 **"ransomware.live: add the free RANSOMWARE_LIVE_API_KEY secret".** Add the key, or set `ransomware_live.countries: []`.
 

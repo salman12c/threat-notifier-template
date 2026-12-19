@@ -455,10 +455,9 @@ news:
     - name: Krebs on Security
       url: https://krebsonsecurity.com/feed/
       filter: all
-    - name: r/sysadmin
-      url: https://www.reddit.com/r/sysadmin/new/.rss
+    - name: The Register          # its security section; strong on UK incidents
+      url: https://www.theregister.com/security/headlines.atom
       filter: keywords
-      keywords: [breach, breached, compromised, zero-day, 0-day, actively exploited, ransomware, outage, psa, supply chain, backdoor, malicious update]
     - name: Have I Been Pwned
       url: https://feeds.feedburner.com/HaveIBeenPwnedLatestBreaches
       filter: all
