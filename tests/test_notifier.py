@@ -144,8 +144,9 @@ def test_config():
     # The older, wider rules, so each test below shows one rule at a time; the stricter shipped
     # settings have their own tests in StricterAlertTests.
     cfg["cve"]["require_epss"] = False
-    cfg["news"].update(min_priority="normal", vendor_breach_extended=False)
-    cfg["alexa"]["never_announce"] = []
+    cfg["news"].update(min_priority="normal", vendor_breach_extended=False, ignore_titles=[],
+                       skip_kev_followups_hours=0)
+    cfg["alexa"].update(never_announce=[], news_vendor_repeat_hours=0)
     return cfg
 
 
@@ -1314,6 +1315,99 @@ class StricterAlertTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("DROPPED: it ranks normal, below news.min_priority (high)", out)
         self.assertIn("would NOT alert", out)
+
+
+class RepeatTests(unittest.TestCase):
+    """alexa.news_vendor_repeat_hours, news.skip_kev_followups_hours and news.ignore_titles."""
+
+    ENV = {"NTFY_TOPIC": "t", "VOICEMONKEY_TOKEN": "vm", "VOICEMONKEY_DEVICE": "echo"}
+
+    def test_shipped_config_turns_them_on(self):
+        self.assertEqual(CONFIG["alexa"]["news_vendor_repeat_hours"], 24)
+        self.assertEqual(CONFIG["news"]["skip_kev_followups_hours"], 48)
+        self.assertIn("more stories", CONFIG["news"]["ignore_titles"])
+
+    def announce(self, alerts, state, now, hours=24):
+        cfg = test_config()
+        cfg["alexa"]["news_vendor_repeat_hours"] = hours
+        http, lines = FakeHttp(), []
+        notifier.announce_on_alexa(alerts, cfg, state, http, self.ENV, now, False, lines.append)
+        return [p["speech"] for u, p in http.posts if u == notifier.VOICEMONKEY_URL], "\n".join(lines)
+
+    @staticmethod
+    def news(key, speech, vendors):
+        return notifier.Alert(key=f"news:{key}", title=speech, body="", url="", priority="urgent", speech=speech,
+                              source="news", vendors=vendors)
+
+    def test_alexa_speaks_each_news_vendor_once_a_day(self):
+        state = {"alexa": {"month": "2026-11", "count": 0}}
+        first = self.news("bc:1", "Zyxel zero-day.", ["zyxel"])
+        again = self.news("thn:2", "Zyxel patch failed.", ["zyxel"])
+        kev = notifier.Alert(key="kev:CVE-2026-1", title="t", body="", url="", priority="urgent",
+                             speech="KEV Zyxel.", source="kev")
+        self.assertEqual(self.announce([first], state, NOW)[0], ["Zyxel zero-day."])
+        said, log = self.announce([again, kev], state, NOW + timedelta(hours=10))
+        self.assertEqual(said, ["KEV Zyxel."])  # KEV and CVE alerts are always spoken
+        self.assertIn("1 news announcement(s) left to the phone, zyxel already announced in the last 24 hours", log)
+        self.assertEqual(self.announce([again], state, NOW + timedelta(hours=10))[0], [])
+        both = self.news("rec:3", "Zyxel and Fortinet.", ["fortinet", "zyxel"])  # a new vendor is spoken
+        self.assertEqual(self.announce([both], state, NOW + timedelta(hours=10, minutes=30))[0],
+                         ["Zyxel and Fortinet."])
+        self.assertEqual(self.announce([again], state, NOW + timedelta(hours=25))[0], [])  # the 10h30 announcement reset the clock
+        self.assertEqual(self.announce([again], state, NOW + timedelta(hours=34, minutes=45))[0],
+                         ["Zyxel patch failed."])  # 24h after that, and 22:45 is before quiet hours
+        state = {"alexa": {"month": "2026-11", "count": 0}}
+        kev_zyxel = notifier.Alert(key="kev:CVE-2026-2", title="t", body="", url="", priority="urgent",
+                                   speech="KEV Zyxel switches.", source="kev", vendors=["zyxel"])
+        self.assertEqual(self.announce([kev_zyxel], state, NOW)[0], ["KEV Zyxel switches."])
+        self.assertEqual(self.announce([first], state, NOW + timedelta(hours=6))[0], [])  # KEV started the clock
+        state = {"alexa": {"month": "2026-11", "count": 0}}
+        self.announce([first], state, NOW, hours=0)
+        self.assertEqual(self.announce([again], state, NOW + timedelta(hours=1), hours=0)[0], ["Zyxel patch failed."])
+
+    def test_news_alerts_carry_their_vendors(self):
+        news = story_rss([("Zyxel fixes zero-day exploited to hack network switches", "Patch.", rfc822(0.1))])
+        alerts, _, _ = run_once(seeded_state(), FakeHttp(news=news), now=NOW + timedelta(minutes=30))
+        self.assertEqual([a.vendors for a in alerts if a.source == "news"], [["zyxel"]])
+
+    def test_news_repeating_a_recent_kev_alert_is_skipped(self):
+        cfg = test_config()
+        cfg["news"]["skip_kev_followups_hours"] = 48
+        news = story_rss([("CISA warns Fortinet FortiOS flaw is exploited", "Read.", rfc822(0.1)),
+                          ("CVE-2026-40002 exploited in Widget Server attacks", "Read.", rfc822(0.1)),
+                          ("Hackers exploit eight Widgetco flaws in hosting attacks", "Read.", rfc822(0.1)),
+                          ("Fortinet confirms customer data stolen", "Read.", rfc822(0.1)),
+                          ("New Fortinet zero-day CVE-2026-49999 exploited in attacks", "Read.", rfc822(0.1))])
+        state = seeded_state()
+        alerts, _, _ = run_once(state, FakeHttp(kev=KEV_V2, news=news), cfg=cfg, now=NOW + timedelta(minutes=30))
+        self.assertEqual({a.key for a in alerts if a.source == "kev"}, {"kev:CVE-2026-40001", "kev:CVE-2026-40002"})
+        self.assertEqual(sorted(a.title for a in alerts if a.source == "news"), [
+            "News: Fortinet confirms customer data stolen",               # a breach, not the KEV news
+            "News: New Fortinet zero-day CVE-2026-49999 exploited in attacks",  # a different CVE
+        ])
+        self.assertEqual({k["cve"] for k in state["kev_recent"]}, {"CVE-2026-40001", "CVE-2026-40002"})
+        later = story_rss([("CISA adds another Fortinet flaw to known exploited list", "Read.", rfc822(-2.0))])
+        alerts, _, _ = run_once(state, FakeHttp(kev=KEV_V2, news=later), cfg=cfg, now=NOW + timedelta(hours=49))
+        self.assertEqual([a.title for a in alerts if a.source == "news"],
+                         ["News: CISA adds another Fortinet flaw to known exploited list"])  # after 48 hours
+        self.assertNotIn("kev_recent", state)
+        cfg["news"]["skip_kev_followups_hours"] = 0
+        alerts, _, _ = run_once(seeded_state(), FakeHttp(kev=KEV_V2, news=news), cfg=cfg,
+                                now=NOW + timedelta(minutes=30))
+        self.assertEqual(len([a for a in alerts if a.source == "news"]), 5)
+
+    def test_roundup_titles_are_dropped_and_the_drill_says_why(self):
+        cfg = test_config()
+        cfg["news"]["ignore_titles"] = list(CONFIG["news"]["ignore_titles"])
+        news = story_rss([("Weekly Recap: Fortinet zero-day exploited and Okta breached", "Read.", rfc822(0.1)),
+                          ("ThreatsDay: Apache RCE, DreamHost Breach + 17 More Stories", "Read.", rfc822(0.1)),
+                          ("Fortinet zero-day exploited in the wild", "Read.", rfc822(0.1))])
+        alerts, _, _ = run_once(seeded_state(), FakeHttp(news=news), cfg=cfg, now=NOW + timedelta(minutes=30))
+        self.assertEqual([a.title for a in alerts if a.source == "news"], ["News: Fortinet zero-day exploited in the wild"])
+        lines = []
+        load_drill().news_drill(["News: Weekly Recap: Fortinet zero-day exploited"], cfg, {"NTFY_TOPIC": "t"},
+                                FakeHttp(kev=KEV_V2), NOW, False, log=lines.append)
+        self.assertIn("DROPPED: the headline matches news.ignore_titles (weekly recap)", "\n".join(lines))
 
 
 class HelperTests(unittest.TestCase):

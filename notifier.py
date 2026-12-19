@@ -20,7 +20,7 @@ import os
 import re
 import sys
 import time
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -95,6 +95,7 @@ class Alert:
     attempts: int = 0
     private: bool = False  # names a ransomware victim: phone only, never logs, summaries or saved state
     public_label: str = ""  # what logs and summaries show instead of the title when private
+    vendors: list[str] = field(default_factory=list)  # watchlist vendors a news alert names (for Alexa repeats)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -514,6 +515,31 @@ def vendor_breach_priority(title: str, lists: Watchlists, breach_words: TermMatc
     return None
 
 
+def kev_followup(title: str, kev_recent: list[dict], followup_words: TermMatcher,
+                 hot: TermMatcher | None = None) -> str | None:
+    """The CVE ID of a recent KEV alert this headline only reports again: it names that CVE, or
+    the KEV entry's vendor together with a news.kev_followup_words word (CISA, KEV...) or a hot
+    word (exploited...). A headline naming some other CVE is new, not a follow-up. None otherwise."""
+    cves = {m.upper() for m in CVE_ID.findall(title)}
+    recent = {kev.get("cve") for kev in kev_recent}
+    for kev in kev_recent:
+        if kev.get("cve") in cves:
+            return kev["cve"]
+    if cves - recent:
+        return None
+    if not (followup_words.find(title) or (hot and hot.find(title))):
+        return None
+    for kev in kev_recent:
+        if kev.get("vendor") and TermMatcher([kev["vendor"]]).find(title):
+            return kev.get("cve")
+    return None
+
+
+def ignored_title(title: str, ignore: TermMatcher) -> list[str]:
+    """news.ignore_titles phrases in a headline (roundups and recaps), as whole words."""
+    return ignore.find(title)
+
+
 def headline_priority(title: str, text: str, lists: Watchlists, hot: TermMatcher, breach_words: TermMatcher,
                       extended_breach: bool = False) -> str:
     """A news item's priority. A hot word (zero-day, exploited...) in the headline is high, and
@@ -577,6 +603,7 @@ def group_news(candidates: list[dict], news_cfg: dict, state: dict, lists: Watch
             priority=max((m["priority"] for m in group["members"]), key=lambda p: PRIORITY_RANK[p]),
             speech=f"Security news from {name}. {item['title']}",
             source="news",
+            vendors=sorted({v for fp in group["fps"] for v in fp["vendors"]}),
         ))
         if grouping:
             for member, fp in zip(group["members"], group["fps"]):
@@ -1011,9 +1038,24 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
                     errors.append(f"NVD lookup for {cve_id}: {exc}")
             critical = bool(if_critical and scored and scored[0] >= watch_min
                             and (unauth_network(scored[1]) is not False or not require_unauth))
-            alerts.append(kev_alert(entry, epss, candidates, lists, kev_urgent_epss,
-                                    cvss=scored[0] if scored else None, critical=critical))
+            alert = kev_alert(entry, epss, candidates, lists, kev_urgent_epss,
+                              cvss=scored[0] if scored else None, critical=critical)
+            alert.vendors = story_fingerprint(f"{entry.get('vendorProject', '')} {entry.get('product', '')}",
+                                              lists)["vendors"]
+            alerts.append(alert)
     state["kev_seen"] = sorted(kev_seen | kev_ids)
+
+    # Remember recent KEV alerts, so news that only reports the same KEV addition is skipped.
+    followup_window = timedelta(hours=float((cfg.get("news") or {}).get("skip_kev_followups_hours", 48)))
+    kev_recent = [k for k in state.get("kev_recent") or [] if (parse_iso(k.get("at")) or now) >= now - followup_window]
+    if followup_window and not seeding:
+        kev_recent += [{"cve": e["cveID"], "vendor": (e.get("vendorProject") or "").strip().lower(), "at": iso(now)}
+                       for e in kev_new]
+    if followup_window and kev_recent:
+        state["kev_recent"] = kev_recent
+    else:
+        state.pop("kev_recent", None)
+        kev_recent = []
 
     # 5. CVE alerts
     if not seeding:
@@ -1044,7 +1086,9 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
                 priority = "high"
             else:
                 priority = "normal"  # a critical on the extended list: worth knowing, not worth a buzz
-            alerts.append(cve_alert(cve_id, cand, score, core_hits or ext_hits, reasons, priority))
+            alert = cve_alert(cve_id, cand, score, core_hits or ext_hits, reasons, priority)
+            alert.vendors = story_fingerprint(text, lists)["vendors"]
+            alerts.append(alert)
 
     # 6. News feeds
     news = cfg.get("news") or {}
@@ -1059,6 +1103,8 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
         social_priority = "high"
     news_min = PRIORITY_RANK.get(news.get("min_priority", "high"), PRIORITY_RANK["high"])
     extended_breach = news.get("vendor_breach_extended", True) is not False
+    ignore_titles = TermMatcher(news.get("ignore_titles") or [])
+    followup_words = TermMatcher(news.get("kev_followup_words") or ["cisa", "kev", "known exploited"])
     for feed in list(news.get("feeds") or []) + social_feeds(cfg, errors):
         url = feed.get("url")
         if not url or feed.get("enabled") is False:
@@ -1086,6 +1132,9 @@ def collect(cfg: dict, state: dict, http: Http, env: dict, now: datetime) -> tup
             seen_set.add(ident)
             if feed_baseline or (item["published"] and item["published"] < now - max_age):
                 continue
+            headline = item["title"] or post_title(item)
+            if ignored_title(headline, ignore_titles) or kev_followup(headline, kev_recent, followup_words, hot):
+                continue  # a roundup (news.ignore_titles), or a repeat of a recent KEV alert
             if feed.get("social"):
                 # Keyword filter only. Above normal only with a hot keyword plus a core vendor.
                 text = f"{item['title']} {item['summary']}"
@@ -1303,8 +1352,8 @@ def announce_on_alexa(spoken: list[Alert], cfg: dict, state: dict, http: Http, e
     never = never_announced(cfg)  # alert sources Alexa never reads out, e.g. ransomware
     queue = [q for q in state.get("alexa_queue") or [] if (parse_iso(q.get("queued")) or now) >= now - max_age
              and str(q.get("key", "")).split(":", 1)[0] not in never]
-    new = [{"key": a.key, "speech": a.speech, "priority": a.priority, "queued": iso(now)} for a in spoken
-           if a.source not in never]
+    new = [{"key": a.key, "speech": a.speech, "priority": a.priority, "queued": iso(now), "vendors": a.vendors}
+           for a in spoken if a.source not in never]
     if not new and not queue:
         state.pop("alexa_queue", None)
         return
@@ -1323,6 +1372,23 @@ def announce_on_alexa(spoken: list[Alert], cfg: dict, state: dict, http: Http, e
         return
 
     items = sorted(queue + new, key=lambda q: PRIORITY_RANK.get(q["priority"], 0), reverse=True)
+    # A news story about a vendor Alexa announced (in news, KEV or CVE) in the last
+    # news_vendor_repeat_hours goes to the phone only: follow-ups and other outlets' takes on one
+    # story are spoken once. KEV and CVE alerts are always spoken, but they start the clock.
+    repeat = timedelta(hours=float(alexa_cfg.get("news_vendor_repeat_hours", 24)))
+    announced = {v: at for v, at in (state.get("alexa_vendors") or {}).items()
+                 if (parse_iso(at) or now) >= now - repeat}
+    if repeat:
+        repeats = [q for q in items if str(q.get("key", "")).startswith("news:") and q.get("vendors")
+                   and all(v in announced for v in q["vendors"])]
+        if repeats:
+            names = sorted({v for q in repeats for v in q["vendors"]})
+            log(f"Alexa: {len(repeats)} news announcement(s) left to the phone, {', '.join(names)} "
+                f"already announced in the last {repeat.total_seconds() / 3600:g} hours")
+            items = [q for q in items if q not in repeats]
+        if not items:
+            state.pop("alexa_queue", None)
+            return
     cap = int(alexa_cfg.get("monthly_cap", 150))
     reserve = int(alexa_cfg.get("reserve_for_vulnerabilities", 30))
     if state["alexa"]["count"] >= cap - reserve:
@@ -1348,6 +1414,12 @@ def announce_on_alexa(spoken: list[Alert], cfg: dict, state: dict, http: Http, e
         send_voicemonkey(http, speech, cfg, env)
         state["alexa"]["count"] += 1
         state.pop("alexa_queue", None)
+        for q in items if repeat else []:
+            announced.update({v: iso(now) for v in q.get("vendors") or []})
+        if announced:
+            state["alexa_vendors"] = announced
+        else:
+            state.pop("alexa_vendors", None)
     except Exception as exc:  # noqa: BLE001
         log(f"Voice Monkey failed: {exc}")
         if use_queue:

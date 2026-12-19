@@ -7,7 +7,7 @@
 - **A phone alert within about 30 minutes** of a new KEV entry, a CVE that's likely to be exploited, an exploitation or zero-day headline, or a notable vendor being breached.
 - **A running picture of ransomware in your country.** Every leak-site listing there arrives with the group's name and the victim's sector, so you can see which groups are active in your market and who they're hitting.
 - **Alexa announcements for the urgent ones**, with quiet hours so she never wakes you. Anything urgent overnight is held and read out in the morning.
-- **One alert per story.** When five outlets cover the same zero-day, you get one alert that lists the other four.
+- **One alert per story.** When five outlets cover the same zero-day, you get one alert that lists the other four. News that only repeats a fresh KEV alert is skipped, and Alexa talks about each vendor once a day.
 - **Little noise.** Vulnerabilities alert only when they're in CISA's KEV catalogue or EPSS says exploitation is likely, and news alerts only when something is being exploited or a notable vendor is hit. A tiered vendor watchlist builds itself from CISA's history.
 - **A monthly check of every feed**, telling you which have broken or gone quiet and how to fix them.
 - **Privacy built in.** Secrets stay in GitHub, and ransomware victim names never appear in logs or on Alexa.
@@ -212,6 +212,8 @@ A comma-separated list of organisation names or domains, for example `Acme Holdi
 
 **What gets through, and what doesn't.** A vulnerability alerts when it's in CISA's KEV catalogue (exploitation confirmed) or its EPSS reaches 10% (`cve.require_epss: true`); a critical on a watchlist vendor raises the priority but doesn't alert by itself. A news item or researcher's post alerts only at high or above (`news.min_priority: high`): an exploitation or zero-day headline, or a watchlist vendor named with a breach or attack word. General news, research write-ups, weekly recaps and hacktivism stories are dropped. On real feeds over two days in November 2026, that turned 25 matching news items into 4 alerts.
 
+**Each story once.** Three more settings stop repeats: roundup headlines ("Weekly Recap", "… + 17 More Stories") are dropped (`news.ignore_titles`); for 48 hours after a KEV alert, news that reports the same exploitation is skipped (`news.skip_kev_followups_hours`); and Alexa reads out each vendor once a day, so a zero-day, its follow-up and another outlet's version are announced once, while the phone still gets every urgent alert (`alexa.news_vendor_repeat_hours`).
+
 ---
 
 ## Phone or Alexa: choosing where alerts go
@@ -225,6 +227,7 @@ By default only **urgent** alerts reach Alexa; high and normal alerts go to your
 | Alexa announces every ransomware victim in your countries | `ransomware_live.country_priority: urgent` (about 40 announcements a month for the UK) |
 | Watched organisations on leak sites on the phone only | `ransomware_live.priority: high` |
 | No ransomware on Alexa at all, whatever its priority | `alexa.never_announce: [ransomware]` (the phone still gets it; also takes `kev`, `cve` and `news`) |
+| Alexa reads every urgent news story, even several about one vendor in a day | `alexa.news_vendor_repeat_hours: 0` (default 24: a news story naming only vendors announced in the last 24 hours goes to the phone only) |
 | Researchers' posts never on Alexa | `social.hot_vendor_priority: high` (the default; `urgent` makes Alexa read them) |
 | Alexa speaks high alerts too | `alexa.min_priority: high` (uses the monthly allowance much faster) |
 | Normal alerts arrive without sound | `delivery.normal_silent: true` |
@@ -330,6 +333,8 @@ news:
 - **Adding a feed:** add a `name` and `url` (RSS or Atom). A new feed starts silently: its first run only notes what's already there.
 - **What alerts:** only items at `news.min_priority` (`high`) or above; the rest are dropped. Set it to `normal` to get every item that passes a feed's filter.
 - **Priority:** a headline with a `hot_keywords` word (zero-day, exploited, exploiting, under attack, emergency patch…) is high, or urgent when it names a core vendor. A headline naming a watchlist vendor plus a `vendor_breach_keywords` word (breached, hacked, backdoored, abused, attack…) is high, or urgent for MSP-critical vendors; with `vendor_breach_extended: false` only core vendors count. Both kinds always get through a feed's keyword filter. "Attack" also matches "attacks" but not "cyberattack".
+- **Roundups are dropped:** a headline containing a `news.ignore_titles` phrase (weekly recap, week in review, week in ransomware, threatsday, more stories) never alerts, because a roundup mentions many stories at once.
+- **News about a fresh KEV entry is skipped:** for `news.skip_kev_followups_hours` (48) after a KEV alert, a headline naming the same CVE, or CISA's vendor name for that entry together with "CISA", "KEV", "known exploited" (`news.kev_followup_words`) or any hot word, doesn't alert. A headline naming a different CVE, or a breach headline about that vendor, still does.
 - **Plurals count:** with `news.match_plurals: true` (the default), `backdoor` also matches "backdoors" and `breach` matches "breaches", in every news and social word list. Vendor names are always matched exactly.
 - **One alert per story:** headlines that share a CVE ID, or the same vendor plus at least 3 significant words, are grouped into one alert that ends "Also covered by: …". Stories are remembered for 24 hours so a late outlet doesn't alert again.
 - **Reddit** sometimes blocks GitHub's servers. If r/sysadmin keeps failing, remove it.
@@ -449,6 +454,9 @@ Edit `config.yaml`, commit, and the next run uses it. Defaults are what ships in
 | `hot_keywords` | zero-day, exploited, under attack, emergency patch… | Make a headline high, or urgent with a core vendor; always pass the keyword filter |
 | `vendor_breach_keywords` | breach, hacked, stolen, backdoored, abused, attack… | With a watchlist vendor in the headline: high (urgent for MSP-critical) |
 | `vendor_breach_extended` | `true` | Extended and KEV-history vendors count for breach headlines too; `false`: core only |
+| `ignore_titles` | weekly recap, week in review, week in ransomware, threatsday, more stories | Headlines containing one of these phrases are dropped (roundups); `[]` lets them through |
+| `skip_kev_followups_hours` | `48` | After a KEV alert, skip news repeating it for this long (`0` = off) |
+| `kev_followup_words` | cisa, kev, known exploited | With the KEV entry's vendor in a headline (as do hot words), mark it as a follow-up |
 | `match_plurals` | `true` | Words in the news and social lists also match with "s" or "es" on the end |
 | `keywords` | 30 security words | The filter for feeds set to `filter: keywords` |
 | `feeds[]` | 13 feeds | Each has `name`, `url`, `filter` (`all` or `keywords`), optional `keywords` and `enabled` |
@@ -506,6 +514,7 @@ Edit `config.yaml`, commit, and the next run uses it. Defaults are what ships in
 | `monthly_cap` | `150` | Maximum announcements a month |
 | `reserve_for_vulnerabilities` | `30` | The last this-many of `monthly_cap` are only spoken for KEV and CVE alerts |
 | `never_announce` | `[]` | Alert sources Alexa never reads out, however urgent: `kev`, `cve`, `news`, `ransomware` |
+| `news_vendor_repeat_hours` | `24` | A news story naming only vendors Alexa announced (in news, KEV or CVE alerts) this recently goes to the phone only; KEV and CVE are always spoken (`0` = off) |
 | `voice` | `""` | Optional Alexa voice, for example `Brian` or `Amy` |
 | `chime` | `""` | Optional sound before speaking, from Voice Monkey's sound library |
 
@@ -522,7 +531,7 @@ All of these are under the **Actions** tab, **Run workflow**.
 | threat-notifier | `run` | A normal run, the same as the schedule |
 | drill | `cve` + a CVE ID | Sends one real CVE as if NVD had just published it, labelled DRILL |
 | drill | `kev` + a CVE ID | Sends one real KEV entry as if CISA had just added it, labelled DRILL |
-| drill | `news` + headlines | Sends headlines as if your feeds had just posted them: `Feed name: headline`, several separated by `||`. The log shows which rule words were found, and says DROPPED when a feed's filter wouldn't let one through or it ranks below `news.min_priority` |
+| drill | `news` + headlines | Sends headlines as if your feeds had just posted them: `Feed name: headline`, several separated by `||`. The log shows which rule words were found, and says DROPPED when a feed's filter wouldn't let one through, it ranks below `news.min_priority` or it matches `news.ignore_titles` (KEV follow-ups and Alexa repeats need saved state, so a drill doesn't skip them) |
 | drill | `ransomware` | Sends one real recent listing from your countries, labelled DRILL (Alexa reads it only with `country_priority: urgent`, and not if `alexa.never_announce` lists ransomware) |
 | feed-check | send on/off | Tests every feed now |
 

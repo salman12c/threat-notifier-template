@@ -373,6 +373,14 @@ news:
   # A headline naming a core watchlist vendor plus one of these words is high priority even
   # without zero-day wording, and urgent when the vendor is on watchlist.msp_critical.
   # Such headlines always get through, even from feeds filtered by keywords.
+  # Headlines containing one of these phrases (whole words, case doesn't matter) are dropped:
+  # roundups and recaps that mention many stories at once. [] lets them through.
+  ignore_titles: [weekly recap, week in review, week in ransomware, threatsday, more stories]
+  # After a KEV alert, news that only reports the same exploitation is skipped for this many
+  # hours: a headline naming that CVE, or the entry's vendor with one of kev_followup_words or a
+  # hot_keywords word. A headline naming a different CVE still alerts. 0 turns this off.
+  skip_kev_followups_hours: 48
+  kev_followup_words: [cisa, kev, known exploited]
   vendor_breach_extended: true  # true: a vendor on the extended list (or from KEV history) with a
                                 # breach word is high too; false: core vendors only
   vendor_breach_keywords:
@@ -571,6 +579,10 @@ alexa:
                                    # other urgent alerts (news, ransomware) then go to the phone only
   # Alert sources Alexa never reads out, however urgent: kev, cve, news, ransomware.
   # They still reach the phone at their priority. [] lets Alexa speak every urgent alert.
+  # A news story naming only vendors Alexa announced (in news, KEV or CVE alerts) in the last
+  # this-many hours goes to the phone only, so follow-ups and other outlets' takes are spoken
+  # once. KEV and CVE alerts are always spoken, but they start the clock. 0 turns this off.
+  news_vendor_repeat_hours: 24
   never_announce: []
   voice: ""                     # optional, e.g. Brian or Amy
   chime: ""                     # optional soundbank URL from the Voice Monkey docs

@@ -127,7 +127,10 @@ def explain_headline(title: str, summary: str, feed: dict, cfg: dict, lists: not
         notifier.news_matcher(news.get("vendor_breach_keywords"), news),
         news.get("vendor_breach_extended", True) is not False)
     min_priority = news.get("min_priority", "high")
-    if keyword_mode and priority == "normal" and not found["filter words"]:
+    ignored = notifier.ignored_title(title, notifier.TermMatcher(news.get("ignore_titles") or []))
+    if ignored:
+        why = f"\n  -> DROPPED: the headline matches news.ignore_titles ({', '.join(ignored)}), a roundup"
+    elif keyword_mode and priority == "normal" and not found["filter words"]:
         why = "\n  -> DROPPED: no filter word, so this feed's filter doesn't let it through"
     elif notifier.PRIORITY_RANK[priority] < notifier.PRIORITY_RANK.get(min_priority, 1):
         why = (f"\n  -> DROPPED: it ranks {priority}, below news.min_priority ({min_priority}): "
